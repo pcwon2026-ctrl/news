@@ -48,9 +48,13 @@ def load_articles():
         with open(ARTICLES_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         print(f"[OK] articles.json 로드: {ARTICLES_FILE}")
-        n = len(data.get("articles", []))
+        all_articles = data.get("articles", [])
+        # 초안(status == "draft")은 발행하지 않는다 — 에디터에서 승인해야 올라감
+        drafts = [a for a in all_articles if a.get("status") == "draft"]
+        data["articles"] = [a for a in all_articles if a.get("status") != "draft"]
+        n = len(data["articles"])
         m = len(data.get("reporters", []))
-        print(f"     기사 {n}개, 기자 {m}명")
+        print(f"     기사 {n}개, 기자 {m}명" + (f"  (초안 {len(drafts)}개는 발행 제외)" if drafts else ""))
         return data
     except FileNotFoundError:
         print(f"[!] articles.json 없음. 빈 신문으로 진행.")
@@ -919,6 +923,199 @@ def update_index_og_image(articles_data):
 
 
 # ============================================================
+# AI 초안은 GitHub(공개)에 올리지 않기
+# ============================================================
+# articles.json 안의 초안(status == "draft")은 신문 화면에는 안 나오지만,
+# 파일째 GitHub 에 올라가면 누구나 열어볼 수 있다.
+# 그래서 업로드하는 동안만 articles.json 에서 초안을 잠깐 빼고,
+# 업로드가 끝나면 원래대로 되돌린다. 초안은 이 컴퓨터에만 남는다.
+def _keep_file_path():
+    """빼 둔 초안을 잠깐 보관하는 파일. .git 폴더 안이라 절대 업로드되지 않는다."""
+    git_dir = os.path.join(NEWSPAPER_FOLDER, ".git")
+    if os.path.isdir(git_dir):
+        return os.path.join(git_dir, "kpen_drafts_keep.json")
+    return os.path.join(os.path.expanduser("~"), ".kpen_drafts_keep.json")
+
+
+def _swap_file_path():
+    git_dir = os.path.join(NEWSPAPER_FOLDER, ".git")
+    if os.path.isdir(git_dir):
+        return os.path.join(git_dir, "kpen_articles_swap.tmp")
+    return ARTICLES_FILE + ".swap.tmp"
+
+
+def _read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _write_bytes_safely(path, raw, tmp_path=None, tries=5):
+    """임시 파일에 다 쓴 뒤 한 번에 바꿔치기한다 (파일이 반쯤 써지는 일 방지).
+    다른 프로그램이 파일을 잡고 있으면 1초씩 쉬며 몇 번 더 해 본다."""
+    tmp = tmp_path or (path + ".swap.tmp")
+    for _ in range(tries):
+        try:
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            time.sleep(1)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return False
+
+
+def _json_bytes(data, like_raw=b""):
+    """파이썬 데이터를 articles.json 모양(들여쓰기 2칸)의 글자로. 줄바꿈 방식은 원래 파일을 따른다."""
+    try:
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(data, ensure_ascii=True, indent=2)
+    if like_raw.endswith(b"\n"):
+        text += "\n"
+    if b"\r\n" in like_raw:
+        text = text.replace("\n", "\r\n")
+    return text.encode("utf-8")
+
+
+def _is_draft(a):
+    return isinstance(a, dict) and a.get("status") == "draft"
+
+
+def _put_drafts_back(current_raw, drafts):
+    """current_raw(지금 articles.json 내용)에 빠진 초안을 다시 넣은 내용을 돌려준다.
+    넣을 게 없으면 None. 내용을 읽을 수 없으면 ValueError."""
+    data = json.loads(current_raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("articles.json 모양이 예상과 다름")
+    arts = data.get("articles")
+    if not isinstance(arts, list):
+        arts = []
+        data["articles"] = arts
+    have = set(a.get("id") for a in arts if isinstance(a, dict))
+    missing = [d for d in drafts if isinstance(d, dict) and d.get("id") not in have]
+    if not missing:
+        return None
+    arts.extend(missing)
+    return _json_bytes(data, current_raw)
+
+
+def recover_hidden_drafts():
+    """지난 업로드가 중간에 끊겨 초안을 못 되돌렸다면, 지금 되돌린다."""
+    keep = _keep_file_path()
+    if not os.path.exists(keep):
+        return
+    try:
+        keep_bytes = _read_bytes(keep)
+    except OSError as e:
+        print(f"[!] 보관해 둔 초안 파일을 열지 못함 (다음 실행 때 다시 시도): {e}")
+        return
+    try:
+        saved = json.loads(keep_bytes.decode("utf-8"))
+        drafts = saved.get("drafts") if isinstance(saved, dict) else None
+        if not isinstance(drafts, list):
+            raise ValueError("보관 파일 모양이 예상과 다름")
+    except ValueError:
+        # 보관 파일 자체가 깨졌으면 쓸 수 없다 — 치우고 계속 (발행이 영영 막히지 않게)
+        print("[!] 보관해 둔 초안 파일이 깨져 있어 치웁니다.")
+        try:
+            os.remove(keep)
+        except OSError:
+            pass
+        return
+    try:
+        new_raw = _put_drafts_back(_read_bytes(ARTICLES_FILE), drafts)
+    except (OSError, ValueError) as e:
+        print(f"[!] 보관해 둔 초안을 되돌리지 못함 (다음 실행 때 다시 시도): {e}")
+        return
+    if new_raw is not None:
+        if not _write_bytes_safely(ARTICLES_FILE, new_raw, _swap_file_path()):
+            print("[!] 보관해 둔 초안을 되돌리지 못함 (다음 실행 때 다시 시도)")
+            return
+        print(f"[OK] 지난번에 못 되돌린 초안 {len(drafts)}개 확인 — 빠진 것을 articles.json 에 되돌림")
+    try:
+        os.remove(keep)
+    except OSError:
+        pass
+
+
+def hide_drafts_for_upload():
+    """업로드 직전에 부른다. articles.json 에서 초안을 잠깐 빼고, 되돌리는 함수를 돌려준다.
+    돌려주는 값: (ok, restore).  ok 가 False 면 업로드하면 안 된다."""
+    def nothing():
+        pass
+
+    recover_hidden_drafts()
+    if os.path.exists(_keep_file_path()):
+        # 지난번 초안을 아직 못 되돌린 상태 — 덮어쓰면 잃을 수 있으니 이번 업로드는 쉰다
+        print("[X] 지난번에 빼 둔 초안을 아직 되돌리지 못했습니다.")
+        return False, nothing
+
+    if not os.path.exists(ARTICLES_FILE):
+        return True, nothing
+    try:
+        raw = _read_bytes(ARTICLES_FILE)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"[X] articles.json 을 읽을 수 없습니다: {e}")
+        return False, nothing
+    arts = data.get("articles") if isinstance(data, dict) else None
+    if not isinstance(arts, list):
+        return True, nothing
+    drafts = [a for a in arts if _is_draft(a)]
+    if not drafts:
+        return True, nothing
+
+    # 1) 초안을 .git 폴더 안에 따로 보관 (중간에 꺼져도 다음 실행 때 되돌릴 수 있게)
+    keep = _keep_file_path()
+    keep_raw = _json_bytes({"saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "drafts": drafts})
+    if not _write_bytes_safely(keep, keep_raw):
+        print("[X] 초안을 따로 보관하지 못했습니다.")
+        return False, nothing
+
+    # 2) 초안을 뺀 내용으로 articles.json 을 잠깐 바꿔 둠
+    public = dict(data)
+    public["articles"] = [a for a in arts if not _is_draft(a)]
+    public_raw = _json_bytes(public, raw)
+    if not _write_bytes_safely(ARTICLES_FILE, public_raw, _swap_file_path()):
+        print("[X] articles.json 을 다른 프로그램이 쓰고 있어 초안을 빼지 못했습니다.")
+        try:
+            os.remove(keep)
+        except OSError:
+            pass
+        return False, nothing
+    print(f"   AI 초안 {len(drafts)}개는 GitHub 에 올리지 않음 (이 컴퓨터에만 보관)")
+
+    def restore():
+        """업로드가 끝난 뒤(성공이든 실패든) 초안을 원래대로 되돌린다."""
+        try:
+            now_raw = _read_bytes(ARTICLES_FILE)
+        except OSError:
+            now_raw = None
+        if now_raw is None or now_raw == public_raw:
+            back = raw                      # 그 사이 바뀐 게 없음 → 원래 파일 그대로 되돌림
+        else:
+            # 받아오기(git pull)로 파일이 바뀐 경우 → 바뀐 내용은 살리고 초안만 다시 넣음
+            try:
+                back = _put_drafts_back(now_raw, drafts)
+            except ValueError:
+                back = raw                  # 읽을 수 없는 상태면 원래 파일로 되돌림
+        if back is None or _write_bytes_safely(ARTICLES_FILE, back, _swap_file_path()):
+            try:
+                os.remove(keep)
+            except OSError:
+                pass
+        else:
+            print("[!] 초안을 articles.json 에 되돌리지 못했습니다. 다음 실행 때 자동으로 되돌립니다.")
+
+    return True, restore
+
+
+# ============================================================
 # GitHub 업로드
 # ============================================================
 def upload_to_github():
@@ -928,6 +1125,19 @@ def upload_to_github():
     if not os.path.exists(NEWSPAPER_FOLDER):
         print(f"[X] 신문 폴더 없음")
         return False
+
+    # AI 초안은 GitHub(공개)에 올리지 않는다 — 올리는 동안만 잠깐 빼 둔다
+    ok, restore_drafts = hide_drafts_for_upload()
+    if not ok:
+        print("[X] 업로드를 건너뜁니다. 위 문제를 해결한 뒤(또는 잠시 뒤) 다시 실행해 주세요.")
+        return False
+    try:
+        return _git_push_all()
+    finally:
+        restore_drafts()
+
+
+def _git_push_all():
     try:
         def git(*args):
             return subprocess.run(
@@ -971,6 +1181,7 @@ if __name__ == "__main__":
     print("=" * 60)
     print("[0/3] articles.json 로드")
     print("=" * 60)
+    recover_hidden_drafts()   # 지난 업로드가 끊겨 빠진 초안이 있으면 먼저 되돌림
     articles_data = load_articles()
 
     indices = collect_indices()

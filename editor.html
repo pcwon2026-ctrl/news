@@ -94,6 +94,14 @@
   .stock-empty { text-align: center; color: var(--mute); font-style: italic; padding: 50px 0; }
   .stock-foot { padding: 10px 18px; border-top: 0.5px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--mute); }
   .stock-foot .btn { margin-left: 8px; }
+
+  .badge.draft { background: #b7791f; color: #fff; }
+  .badge.auto { background: #4a6b8a; color: #fff; }
+  .article-item.is-draft { border-left: 3px solid #b7791f; background: #fffaf0; }
+  .draft-box { border: 1px dashed #b7791f; background: #fffaf0; padding: 10px 14px; margin-bottom: 14px; border-radius: 4px; font-size: 13px; }
+  .draft-box p { margin: 0 0 8px; }
+  .draft-box .src { color: var(--mute); font-size: 12px; }
+  .draft-box .check-row label { font-weight: bold; color: #7a4f00; }
 </style>
 </head>
 <body>
@@ -220,19 +228,25 @@
   document.getElementById('file-input').addEventListener('change', handleFile);
 
   function updateMeta() {
-    $('#meta').textContent = '기사 ' + DATA.articles.length + '개 · 사설 ' + DATA.columns.length + '개 · 기자 ' + DATA.reporters.length + '명' + (DIRTY ? ' · 변경됨' : '');
+    var drafts = DATA.articles.filter(function(a){ return a.status === 'draft'; }).length;
+    $('#meta').textContent = '기사 ' + (DATA.articles.length - drafts) + '개' + (drafts ? ' · 📝 초안 ' + drafts + '개 (검토 대기)' : '') +
+      ' · 사설 ' + DATA.columns.length + '개 · 기자 ' + DATA.reporters.length + '명' + (DIRTY ? ' · 변경됨' : '');
   }
 
   // ----- 목록 렌더 -----
   function renderArticleList() {
     var sorted = DATA.articles.slice().sort(function(a, b) {
+      var da = a.status === 'draft' ? 1 : 0, db = b.status === 'draft' ? 1 : 0;
+      if (da !== db) return db - da;   // 초안을 맨 위로
       return (b.date || '').localeCompare(a.date || '') || (b.id || '').localeCompare(a.id || '');
     });
     var html = sorted.map(function(a) {
       var active = (a.id === CURRENT_ID && CURRENT_KIND === 'article') ? 'active' : '';
       var leadBadge = a.isLead ? '<span class="badge lead">톱</span>' : '';
-      return '<div class="article-item ' + active + '" onclick="editArticle(\'' + a.id + '\')">' +
-        '<div class="item-meta">' + leadBadge +
+      var draftBadge = a.status === 'draft' ? '<span class="badge draft">📝 초안</span>' : '';
+      var autoBadge = (a.source === 'auto' && a.status !== 'draft') ? '<span class="badge auto">자동</span>' : '';
+      return '<div class="article-item ' + active + (a.status === 'draft' ? ' is-draft' : '') + '" onclick="editArticle(\'' + a.id + '\')">' +
+        '<div class="item-meta">' + draftBadge + autoBadge + leadBadge +
         '<span class="badge">' + escText(a.dept || '') + '</span>' +
         '<span class="item-date">' + (a.date || '').replace(/-/g, '.') + '</span></div>' +
         '<p class="item-title">' + escText(a.headline || '(제목 없음)') + '</p></div>';
@@ -338,6 +352,11 @@
 
     var formHTML = '<h2>기사 편집</h2>' +
       '<p style="font-size:11px;color:var(--mute);margin:-12px 0 16px;font-family:monospace">ID: ' + a.id + '</p>' +
+      (a.status === 'draft'
+        ? '<div class="draft-box"><p>📝 <b>AI 초안</b>입니다. 사실관계·숫자·인용을 확인하고 고친 뒤 승인하세요. 승인 전에는 신문에 올라가지 않습니다.' +
+          (a.sourceNote ? '<br><span class="src">근거: ' + escText(a.sourceNote) + '</span>' : '') + '</p>' +
+          '<div class="check-row"><input type="checkbox" id="f-approve"><label for="f-approve">✅ 검토 완료 — 승인하고 발행</label></div></div>'
+        : '') +
       '<div class="check-row"><input type="checkbox" id="f-isLead"' + (a.isLead ? ' checked' : '') + '>' +
       '<label for="f-isLead">⭐ 톱기사로 지정 (1면 메인)</label></div>' +
       '<div class="row"><div class="field"><label>날짜</label><input type="date" id="f-date" value="' + (a.date || '') + '"></div>' +
@@ -383,6 +402,8 @@
     var a = DATA.articles.find(function(x){ return x.id === CURRENT_ID; });
     if (!a) return;
     a.isLead = $('#f-isLead').checked;
+    var ap = $('#f-approve');
+    if (ap && ap.checked) { a.status = 'published'; a.approvedAt = new Date().toISOString().slice(0, 10); }
     a.date = $('#f-date').value;
     a.dept = $('#f-dept').value;
     a.reporterId = $('#f-reporter').value;
