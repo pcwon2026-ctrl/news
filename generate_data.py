@@ -1116,6 +1116,185 @@ def hide_drafts_for_upload():
 
 
 # ============================================================
+# 검색엔진용 파일 자동 생성 (사이트맵 · RSS · robots.txt · 기사 링크)
+# ============================================================
+# 발행할 때마다 다시 만든다. 여기서 문제가 생겨도 신문 발행은 계속된다.
+SITE_NAME = "한국정치경제신문"
+OLD_SITE_URL = "https://pcwon2026-ctrl.github.io/news"
+RSS_LIMIT = 50          # RSS에 담을 최근 글 수
+HOME_LINK_LIMIT = 20    # 1면에 미리 넣어 둘 최근 글 수
+
+
+def _x(s):
+    """XML·HTML에 안전하게 넣을 글자로 바꾼다 (제어문자는 뺀다)."""
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", str(s or ""))
+    return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+             .replace('"', "&quot;").replace("'", "&#39;"))
+
+
+def _write_if_changed(path, text):
+    """내용이 바뀐 때만 저장한다."""
+    raw = text.encode("utf-8")
+    if os.path.exists(path) and _read_bytes(path).replace(b"\r\n", b"\n") == raw:
+        return
+    if not _write_bytes_safely(path, raw):
+        raise OSError(f"저장하지 못함: {path}")
+
+
+def collect_public_items(articles_data):
+    """발행된 기사 + 칼럼을 최신순 한 줄로 모은다. 초안과 날짜가 잘못된 글은 뺀다."""
+    items = []
+    for kind, folder, key in (("article", "articles", "articles"), ("column", "column", "columns")):
+        for a in articles_data.get(key) or []:
+            if a.get("status") == "draft" or not a.get("id") or not a.get("headline"):
+                continue
+            try:
+                day = datetime.strptime(str(a.get("date", "")), "%Y-%m-%d")
+            except ValueError:
+                print(f"   [!] 날짜가 이상해서 건너뜀: {a.get('id')}")
+                continue
+            summary = a.get("summary") or a.get("deck") or a.get("body") or ""
+            summary = " ".join(str(summary).split())
+            if len(summary) > 200:
+                summary = summary[:200].rstrip() + "…"
+            path = f"{folder}/{_urlquote(str(a['id']))}.html"
+            items.append({
+                "id": str(a["id"]), "day": day, "date": a["date"], "path": path,
+                "url": f"{SITE_URL}/{path}", "headline": " ".join(str(a["headline"]).split()),
+                "summary": summary,
+                "dept": "사설" if kind == "column" else (a.get("dept") or ""),
+            })
+    items.sort(key=lambda i: (i["date"], i["id"]), reverse=True)
+    return items
+
+
+def build_sitemap(items):
+    newest = items[0]["date"] if items else ""
+    rows = []
+    for page in ("", "archive.html", "videos.html", "about.html"):
+        mod = f"<lastmod>{newest}</lastmod>" if newest and page in ("", "archive.html") else ""
+        rows.append(f"  <url><loc>{SITE_URL}/{page}</loc>{mod}</url>")
+    for i in items:
+        rows.append(f"  <url><loc>{_x(i['url'])}</loc><lastmod>{i['date']}</lastmod></url>")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "\n".join(rows) + "\n</urlset>\n")
+
+
+def build_news_sitemap(items, today=None):
+    """구글 뉴스용 — 최근 이틀 글만 담는다 (구글 규칙). 새 글이 없으면 비어 있는 게 정상."""
+    today = today or datetime.now()
+    rows = []
+    for i in items:
+        if 0 <= (today.date() - i["day"].date()).days <= 1:
+            rows.append(
+                f"  <url><loc>{_x(i['url'])}</loc><news:news>"
+                f"<news:publication><news:name>{SITE_NAME}</news:name>"
+                f"<news:language>ko</news:language></news:publication>"
+                f"<news:publication_date>{i['date']}</news:publication_date>"
+                f"<news:title>{_x(i['headline'])}</news:title></news:news></url>")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+            'xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">\n'
+            + "\n".join(rows[:1000]) + "\n</urlset>\n")
+
+
+def build_rss(items):
+    days = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+    def rfc(d):
+        return f"{days[d.weekday()]}, {d.day:02d} {months[d.month - 1]} {d.year} 00:00:00 +0900"
+
+    rows = []
+    for i in items[:RSS_LIMIT]:
+        cat = f"<category>{_x(i['dept'])}</category>" if i["dept"] else ""
+        rows.append(
+            f"  <item><title>{_x(i['headline'])}</title><link>{_x(i['url'])}</link>"
+            f"<guid isPermaLink=\"true\">{_x(i['url'])}</guid>"
+            f"<description>{_x(i['summary'])}</description>{cat}"
+            f"<pubDate>{rfc(i['day'])}</pubDate></item>")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n<channel>\n'
+            f"  <title>{SITE_NAME}</title>\n  <link>{SITE_URL}/</link>\n"
+            "  <description>정치·경제·사회·국제 뉴스</description>\n  <language>ko</language>\n"
+            f'  <atom:link href="{SITE_URL}/rss.xml" rel="self" type="application/rss+xml"/>\n'
+            + "\n".join(rows) + "\n</channel>\n</rss>\n")
+
+
+def build_robots():
+    return ("User-agent: *\nAllow: /\n\n"
+            f"Sitemap: {SITE_URL}/sitemap.xml\nSitemap: {SITE_URL}/sitemap-news.xml\n")
+
+
+def _static_cards(items):
+    """1면에 미리 넣어 두는 기사 링크. 화면에서는 script.js 가 원래 카드로 바꿔 그린다."""
+    return "\n".join(
+        f'<a class="article-card-link" href="{_x(i["path"])}">'
+        f'<p class="dept dept-{_x(i["dept"])}">{_x(i["dept"])}</p>'
+        f'<h3>{_x(i["headline"])}</h3><p class="summary">{_x(i["summary"])}</p></a>'
+        for i in items[:HOME_LINK_LIMIT])
+
+
+def _static_archive(items):
+    return "\n".join(
+        f'<div class="archive-item"><a href="{_x(i["path"])}"><div class="row">'
+        f'<span class="dept dept-{_x(i["dept"])}">{_x(i["dept"])}</span>'
+        f'<span class="date">{i["date"].replace("-", ".")}</span></div>'
+        f'<h3>{_x(i["headline"])}</h3><p class="summary">{_x(i["summary"])}</p></a></div>'
+        for i in items)
+
+
+def _patch_page(name, page_url, attr=None, inner=""):
+    """기존 페이지에 대표 주소·RSS 안내·기사 링크를 넣는다. 몇 번을 돌려도 한 벌만 남는다."""
+    path = os.path.join(NEWSPAPER_FOLDER, name)
+    if not os.path.exists(path):
+        return
+    html = _read_bytes(path).decode("utf-8-sig").replace("\r\n", "\n")
+    html = html.replace(OLD_SITE_URL, SITE_URL)      # 옛 github.io 주소 → www.kpen.kr
+    head = (f'<link rel="canonical" href="{page_url}">\n'
+            f'<link rel="alternate" type="application/rss+xml" title="{SITE_NAME}" href="{SITE_URL}/rss.xml">')
+    html = re.sub(r'<link rel="canonical"[^>]*>\n?', "", html)
+    html = re.sub(r'<link rel="alternate" type="application/rss\+xml"[^>]*>\n?', "", html)
+    html = html.replace("</head>", head + "\n</head>", 1)
+    if attr:
+        start, end = "<!-- 기사링크 시작 -->", "<!-- 기사링크 끝 -->"
+        block = f"{start}\n{inner}\n{end}"
+        if start in html and end in html:
+            a, b = html.index(start), html.index(end) + len(end)
+            html = html[:a] + block + html[b:]
+        else:
+            html, n = re.subn(r"(<div [^>]*" + attr + r"[^>]*>)\s*(</div>)",
+                              lambda m: m.group(1) + block + m.group(2), html, count=1)
+            if not n:
+                print(f"   [!] {name} 에서 기사 자리를 못 찾아 링크는 넣지 않음")
+    _write_if_changed(path, html)
+
+
+def generate_search_files(articles_data):
+    print("\n" + "=" * 60)
+    print("[3.8/4] 검색엔진용 파일 생성 (사이트맵·RSS)")
+    print("=" * 60)
+    try:
+        items = collect_public_items(articles_data)
+        if not items:
+            print("[!] 발행된 글이 없어 건너뜀 (기존 파일 그대로 둠)")
+            return
+        for name, text in (("sitemap.xml", build_sitemap(items)),
+                           ("sitemap-news.xml", build_news_sitemap(items)),
+                           ("rss.xml", build_rss(items)),
+                           ("robots.txt", build_robots())):
+            _write_if_changed(os.path.join(NEWSPAPER_FOLDER, name), text)
+        _patch_page("index.html", f"{SITE_URL}/", "data-article-cards", _static_cards(items))
+        _patch_page("archive.html", f"{SITE_URL}/archive.html", "data-archive-list", _static_archive(items))
+        _patch_page("videos.html", f"{SITE_URL}/videos.html")
+        _patch_page("about.html", f"{SITE_URL}/about.html")
+        print(f"[OK] 글 {len(items)}개를 사이트맵에 담음 (RSS는 최근 {min(len(items), RSS_LIMIT)}개)")
+    except Exception as e:
+        print(f"[!] 검색엔진용 파일을 만들지 못함 — 신문 발행은 계속합니다: {e}")
+
+
+# ============================================================
 # GitHub 업로드
 # ============================================================
 def upload_to_github():
@@ -1197,6 +1376,7 @@ if __name__ == "__main__":
         update_index_og_image(articles_data)
         generate_article_pages(articles_data)
         generate_column_pages(articles_data)
+        generate_search_files(articles_data)
         print("\n[OK] 신문 데이터 갱신 완료")
         upload_to_github()
-        print("\n  브라우저: https://pcwon2026-ctrl.github.io/news/")
+        print("\n  브라우저: https://www.kpen.kr/")

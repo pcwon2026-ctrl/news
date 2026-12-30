@@ -1,5 +1,5 @@
 // 한국정치경제신문 · 일간 데이터
-// 자동 생성: 2026-12-25 21:03:33
+// 자동 생성: 2026-12-31 07:18:14
 window.NEWSPAPER = {
   "reporters": [
     {
@@ -433,38 +433,38 @@ window.NEWSPAPER = {
   "market": [
     {
       "name": "KOSPI",
-      "value": "5,246.43 ▲0.44%",
-      "dir": "up"
-    },
-    {
-      "name": "KOSDAQ",
-      "value": "737.23 ▼0.95%",
+      "value": "5,177.80 ▼1.16%",
       "dir": "down"
     },
     {
-      "name": "KOSPI200",
-      "value": "803.61 ▲0.63%",
+      "name": "KOSDAQ",
+      "value": "779.11 ▲5.61%",
       "dir": "up"
     },
     {
+      "name": "KOSPI200",
+      "value": "786.79 ▼1.67%",
+      "dir": "down"
+    },
+    {
       "name": "USD/KRW",
-      "value": "1,333.22 ▲0.02%",
+      "value": "1,335.06 ▲0.30%",
       "dir": "up"
     },
     {
       "name": "다우",
-      "value": "50,539.15 ▲0.86%",
-      "dir": "up"
+      "value": "49,962.51 ▼0.98%",
+      "dir": "down"
     },
     {
       "name": "필라델피아",
-      "value": "9,743.25 ▼0.90%",
+      "value": "9,491.35 ▼1.49%",
       "dir": "down"
     },
     {
       "name": "나스닥",
-      "value": "25,187.15 ▲0.63%",
-      "dir": "up"
+      "value": "24,729.82 ▼0.83%",
+      "dir": "down"
     }
   ]
 };
