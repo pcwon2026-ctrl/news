@@ -154,7 +154,7 @@
   injectShareButton();
 
   // ---- 공통: 날짜·호수·메뉴 ----
-  const FOUNDING_DATE = new Date(2026, 0, 1);
+  const FOUNDING_DATE = new Date(2026, 8, 11);
   const today = new Date();
   const days = ['일', '월', '화', '수', '목', '금', '토'];
   const todayStr = `${today.getFullYear()}년 ${today.getMonth() + 1}월 ${today.getDate()}일 (${days[today.getDay()]}요일)`;
